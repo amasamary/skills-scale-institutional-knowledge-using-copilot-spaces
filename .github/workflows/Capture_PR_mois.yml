@@ -114,8 +114,8 @@ jobs:
           DATE_DEBUT: ${{ steps.dates.outputs.date_debut }}
           DATE_FIN: ${{ steps.dates.outputs.date_fin }}
           HORODATAGE: ${{ steps.dates.outputs.horodatage }}
+          QUERY: "is:pr is:merged base:main merged:${{ steps.dates.outputs.date_debut }}..${{ steps.dates.outputs.date_fin }}"
         run: |
-          export QUERY="is:pr is:merged base:main merged:${DATE_DEBUT}..${DATE_FIN}"
           ENCODED=$(python3 -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['QUERY']))")
           URL="https://github.com/${{ github.repository }}/pulls?q=${ENCODED}"
           RAW_FILE="/tmp/raw_PR_merged_main_${DATE_DEBUT}_${DATE_FIN}.png"
