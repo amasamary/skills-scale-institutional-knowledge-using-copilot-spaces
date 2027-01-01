@@ -115,16 +115,18 @@ jobs:
           DATE_FIN: ${{ steps.dates.outputs.date_fin }}
           HORODATAGE: ${{ steps.dates.outputs.horodatage }}
         run: |
-          BRANCH="captures-pr"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          export QUERY="is:pr is:merged base:main merged:${DATE_DEBUT}..${DATE_FIN}"
+          ENCODED=$(python3 -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['QUERY']))")
+          URL="https://github.com/${{ github.repository }}/pulls?q=${ENCODED}"
+          RAW_FILE="/tmp/raw_PR_merged_main_${DATE_DEBUT}_${DATE_FIN}.png"
 
-          git checkout --orphan "$BRANCH"
-          git rm -rf . >/dev/null 2>&1 || true
-
-          mkdir -p captures
-          cp "/tmp/captures/PR_merged_main_${DATE_DEBUT}_to_${DATE_FIN}.png" captures/
-
-          git add captures/
-          git commit -m "chore: capture PR merged -> main (${DATE_DEBUT}..${DATE_FIN}) [${HORODATAGE}]"
-          git push -f origin "$BRANCH"
+          node -e '
+            const { chromium } = require("playwright");
+            (async () => {
+              const browser = await chromium.launch();
+              const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+              await page.goto(process.argv[1], { waitUntil: "networkidle" });
+              await page.screenshot({ path: process.argv[2], fullPage: true });
+              await browser.close();
+            })();
+          ' "$URL" "$RAW_FILE"
