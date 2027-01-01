@@ -1,0 +1,130 @@
+name: Capture PR merged -> main (période)
+
+on:
+  workflow_dispatch:
+    inputs:
+      date_debut:
+        description: 'Début (AAAA-MM-JJ, vide = 1er du mois courant)'
+        required: false
+        default: ''
+      date_fin:
+        description: 'Fin (AAAA-MM-JJ, vide = dernier jour du mois courant)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  capture-periode:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Calculer la période (fuseau America/Toronto)
+        id: dates
+        run: |
+          if [ -n "${{ inputs.date_debut }}" ]; then
+            DATE_DEBUT="${{ inputs.date_debut }}"
+          else
+            DATE_DEBUT=$(TZ="America/Toronto" date +%Y-%m-01)
+          fi
+
+          if [ -n "${{ inputs.date_fin }}" ]; then
+            DATE_FIN="${{ inputs.date_fin }}"
+          else
+            # Dernier jour du mois de DATE_DEBUT
+            DATE_FIN=$(date -d "${DATE_DEBUT} +1 month -1 day" +%Y-%m-%d)
+          fi
+
+          if [[ "$DATE_FIN" < "$DATE_DEBUT" ]]; then
+            echo "Erreur : date_fin ($DATE_FIN) est antérieure à date_debut ($DATE_DEBUT)." >&2
+            exit 1
+          fi
+
+          HORODATAGE=$(TZ="America/Toronto" date +%Y-%m-%d_%H-%M)
+          DATE_SYS=$(TZ="America/Toronto" date "+%Y-%m-%d %H:%M:%S %Z")
+          PERIODE_LABEL="${DATE_DEBUT:0:7}"
+
+          echo "date_debut=$DATE_DEBUT" >> "$GITHUB_OUTPUT"
+          echo "date_fin=$DATE_FIN" >> "$GITHUB_OUTPUT"
+          echo "periode_label=$PERIODE_LABEL" >> "$GITHUB_OUTPUT"
+          echo "horodatage=$HORODATAGE" >> "$GITHUB_OUTPUT"
+          echo "date_sys=$DATE_SYS" >> "$GITHUB_OUTPUT"
+
+      - name: Installer Playwright, Chromium et ImageMagick
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm install playwright
+          npx playwright install --with-deps chromium
+          sudo apt-get update
+          sudo apt-get install -y imagemagick fonts-dejavu-core
+
+      - name: Capturer la page des PR merged vers main
+        env:
+          DATE_DEBUT: ${{ steps.dates.outputs.date_debut }}
+          DATE_FIN: ${{ steps.dates.outputs.date_fin }}
+          HORODATAGE: ${{ steps.dates.outputs.horodatage }}
+        run: |
+          QUERY="is:pr is:merged base:main merged:${DATE_DEBUT}..${DATE_FIN}"
+          ENCODED=$(python3 -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['QUERY']))")
+          URL="https://github.com/${{ github.repository }}/pulls?q=${ENCODED}"
+          RAW_FILE="/tmp/raw_PR_merged_main_${DATE_DEBUT}_${DATE_FIN}.png"
+
+          node -e '
+            const { chromium } = require("playwright");
+            (async () => {
+              const browser = await chromium.launch();
+              const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+              await page.goto(process.argv[1], { waitUntil: "networkidle" });
+              await page.screenshot({ path: process.argv[2], fullPage: true });
+              await browser.close();
+            })();
+          ' "$URL" "$RAW_FILE"
+
+      - name: Ajouter le bandeau date système en bas avec ImageMagick
+        env:
+          DATE_DEBUT: ${{ steps.dates.outputs.date_debut }}
+          DATE_FIN: ${{ steps.dates.outputs.date_fin }}
+          DATE_SYS: ${{ steps.dates.outputs.date_sys }}
+        run: |
+          mkdir -p /tmp/captures
+          RAW_FILE="/tmp/raw_PR_merged_main_${DATE_DEBUT}_${DATE_FIN}.png"
+          FINAL_FILE="/tmp/captures/PR_merged_main_${DATE_DEBUT}_to_${DATE_FIN}.png"
+          LARGEUR=$(identify -format "%w" "$RAW_FILE")
+
+          convert -size "${LARGEUR}x44" xc:"#111111" \
+            -fill "#FFFFFF" -gravity East -pointsize 18 \
+            -annotate +20+0 "Date système : ${DATE_SYS}   |   merged:${DATE_DEBUT}..${DATE_FIN}" \
+            /tmp/banner.png
+
+          convert "$RAW_FILE" /tmp/banner.png -append "$FINAL_FILE"
+
+      - name: Publier la capture en artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: captures-pr-merged-main
+          path: /tmp/captures/PR_merged_main_*.png
+
+      - name: Commiter la capture dans la branche captures-pr
+        env:
+          DATE_DEBUT: ${{ steps.dates.outputs.date_debut }}
+          DATE_FIN: ${{ steps.dates.outputs.date_fin }}
+          HORODATAGE: ${{ steps.dates.outputs.horodatage }}
+        run: |
+          BRANCH="captures-pr"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout --orphan "$BRANCH"
+          git rm -rf . >/dev/null 2>&1 || true
+
+          mkdir -p captures
+          cp "/tmp/captures/PR_merged_main_${DATE_DEBUT}_to_${DATE_FIN}.png" captures/
+
+          git add captures/
+          git commit -m "chore: capture PR merged -> main (${DATE_DEBUT}..${DATE_FIN}) [${HORODATAGE}]"
+          git push -f origin "$BRANCH"
